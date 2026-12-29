@@ -1,0 +1,73 @@
+name: Windows checks
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare pinned Rust and the Windows SDK
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup show active-toolchain
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'Windows SDK fxc.exe missing' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+          $fxc.DirectoryName >> $env:GITHUB_PATH
+      - name: Check and build
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          cargo build --locked --workspace
+          cargo build --locked --release --workspace
+      - name: Assemble local package
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\tools\notices.ps1
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { choco install nsis --yes --no-progress }
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          & $nsis /INPUTCHARSET UTF8 installer/Jack.nsi
+          .\tools\check-icons.ps1
+          Get-FileHash target/release/JACK.exe,artifacts/*-Setup.exe
+      - name: Prepare pinned updater signer
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: ./tools/release.ps1 Prepare
+      - name: Sign final NSIS installer
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./tools/release.ps1 Sign
+      - name: Verify with the installed updater's public key
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: ./tools/release.ps1 Verify
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: signed-jack
+          path: |
+            artifacts/*-Setup.exe
+            artifacts/*-Setup.exe.sig
+            artifacts/latest.json
+          if-no-files-found: error

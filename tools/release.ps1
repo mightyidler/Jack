@@ -48,7 +48,11 @@ switch ($Action) {
     Publish {
         $assets = @($setup, "$setup.sig", 'artifacts/latest.json')
         $draft = Join-Path $env:RUNNER_TEMP 'jack-uploaded'
-        gh release create $tag @assets --repo mightyidler/Jack --verify-tag --target $env:GITHUB_SHA --draft --title "JACK $version" --notes-file docs/release-notes.md
+        # Use the existing tag for the release. Supplying a non-default SHA as
+        # target_commitish can require workflow-write permission on GitHub.
+        $tagCommit = gh api "repos/mightyidler/Jack/commits/refs/tags/$tag" --jq .sha
+        if (!$env:GITHUB_SHA -or $tagCommit -cne $env:GITHUB_SHA) { throw 'Release tag moved after build' }
+        gh release create $tag @assets --repo mightyidler/Jack --verify-tag --target main --draft --title "JACK $version" --notes-file docs/release-notes.md
         gh release download $tag --repo mightyidler/Jack --dir $draft
         foreach ($asset in $assets) {
             $uploaded = Join-Path $draft (Split-Path $asset -Leaf)
